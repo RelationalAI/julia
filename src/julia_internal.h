@@ -1863,6 +1863,17 @@ void jl_safepoint_resume_thread_mach(jl_ptls_t ptls2, int16_t tid2) JL_NOTSAFEPO
 typedef uint_t (*smallintset_hash)(size_t val, jl_value_t *data);
 typedef int (*smallintset_eq)(size_t val, const void *key, jl_value_t *data, uint_t hv);
 ssize_t jl_smallintset_lookup(jl_genericmemory_t *cache, smallintset_eq eq, const void *key, jl_value_t *data, uint_t hv, int pop);
+
+// An insert that probes further than this checks the load and doubles a table that is more
+// than half full. 2 * log2(sz), capped below the max probe (16) of small tables.
+STATIC_INLINE size_t jl_table_long_probe(size_t sz) JL_NOTSAFEPOINT
+{
+    size_t p = 2 * (size_t)__builtin_ctzll(sz);
+    return sz <= 1024 && p > 8 ? 8 : p;
+}
+// the load is estimated from at most 1024 evenly spaced slots
+#define jl_table_sample_stride(sz) ((sz) > 1024 ? (sz) / 1024 : 1)
+
 void jl_smallintset_insert(_Atomic(jl_genericmemory_t*) *pcache, jl_value_t *parent, smallintset_hash hash, size_t val, jl_value_t *data);
 jl_genericmemory_t* smallintset_rehash(jl_genericmemory_t* a, smallintset_hash hash, jl_value_t *data, size_t newsz, size_t np);
 void smallintset_empty(const jl_genericmemory_t *a) JL_NOTSAFEPOINT;

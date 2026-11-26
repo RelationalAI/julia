@@ -2415,6 +2415,8 @@ static jl_svec_t *jl_prune_type_cache_hash(jl_svec_t *cache) JL_GC_DISABLED
         else
             sz += 1;
     }
+    // leave the table at most 2/3 full
+    sz += (sz + 1) / 2;
     if (sz < HT_N_INLINE)
         sz = HT_N_INLINE;
 
