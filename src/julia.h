@@ -448,6 +448,7 @@ typedef struct _jl_opaque_closure_t {
 #define JL_CI_FLAGS_INVOKE_MATCHES_SPECPTR   0b0010
 #define JL_CI_FLAGS_FROM_IMAGE               0b0100
 #define JL_CI_FLAGS_NATIVE_CACHE_VALID       0b1000
+#define JL_CI_FLAGS_EDGES_DROPPED            0b10000 // saved with --drop-edges: loading trusts the code without checking its edges
 
 typedef struct _jl_code_instance_t {
     JL_DATA_TYPE

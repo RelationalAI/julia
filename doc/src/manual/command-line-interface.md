@@ -220,7 +220,7 @@ The following is a complete list of command-line switches available when launchi
 |`--output-ji <name>`                   |Generate a system image data file (.ji)|
 |`--strip-metadata`                     |Remove docstrings and source location info from system image|
 |`--strip-ir`                           |Remove IR (intermediate representation) of compiled functions|
-|`--drop-edges`                         |Do not store the edges of compiled code in the image. Loading skips their validation; later method definitions do not invalidate the cached code|
+|`--drop-edges`                         |Mark the compiled code in the image as trusted. Loading skips validating its edges; later method definitions do not invalidate that code|
 |`--output-unopt-bc <name>`             |Generate unoptimized LLVM bitcode (.bc)|
 |`--output-bc <name>`                   |Generate LLVM bitcode (.bc)|
 |`--output-asm <name>`                  |Generate an assembly file (.s)|

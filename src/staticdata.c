@@ -1778,6 +1778,9 @@ static void jl_write_values(jl_serializer_state *s) JL_GC_DISABLED
                 jl_atomic_store_relaxed(&newci->invoke, NULL);
                 // preserve only JL_CI_FLAGS_NATIVE_CACHE_VALID bits
                 jl_atomic_store_relaxed(&newci->flags, jl_atomic_load_relaxed(&newci->flags) & JL_CI_FLAGS_NATIVE_CACHE_VALID);
+                // The edges themselves stay in the image: compressed IR refers to them by index.
+                if (s->incremental && jl_options.drop_edges)
+                    jl_atomic_store_relaxed(&newci->flags, jl_atomic_load_relaxed(&newci->flags) | JL_CI_FLAGS_EDGES_DROPPED);
                 jl_atomic_store_relaxed(&newci->specptr.fptr, NULL);
                 int8_t fptr_id = JL_API_NULL;
                 int8_t builtin_id = 0;
@@ -2624,7 +2627,7 @@ static void strip_specializations_(jl_method_instance_t *mi)
                 }
             }
         }
-        if (jl_options.strip_ir || jl_options.drop_edges)
+        if (jl_options.strip_ir)
             record_field_change((jl_value_t**)&codeinst->edges, (jl_value_t*)jl_emptysvec);
         if (jl_options.strip_metadata)
             record_field_change((jl_value_t**)&codeinst->debuginfo, (jl_value_t*)jl_nulldebuginfo);
@@ -2928,15 +2931,14 @@ static void jl_save_system_image_to_stream(ios_t *f, jl_array_t *mod_array,
     if (worklist)
         jl_foreach_reachable_mtable(jl_prune_internal_mtable, mod_array, NULL);
     // strip metadata and IR when requested
-    if (jl_options.strip_metadata || jl_options.strip_ir || jl_options.drop_edges) {
+    if (jl_options.strip_metadata || jl_options.strip_ir) {
         if (jl_options.strip_metadata) {
             jl_nulldebuginfo = (jl_debuginfo_t*)jl_get_global(jl_core_module, jl_symbol("NullDebugInfo"));
             if (jl_nulldebuginfo == NULL)
                 jl_errorf("Core.NullDebugInfo required for --strip-metadata option");
         }
         jl_strip_all_codeinfos(mod_array);
-        if (jl_options.strip_metadata || jl_options.strip_ir)
-            jl_strip_all_docmeta(mod_array);
+        jl_strip_all_docmeta(mod_array);
     }
     // collect needed methods and replace method tables that are in the tags array
     htable_new(&new_methtables, 0);

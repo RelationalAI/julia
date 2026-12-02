@@ -7,6 +7,9 @@ using ..Compiler: _findsup, store_backedges, JLOptions, get_world_counter,
 using .Core: CodeInstance, MethodInstance
 
 const CI_FLAGS_NATIVE_CACHE_VALID = 0b1000
+const CI_FLAGS_EDGES_DROPPED = 0b10000
+
+edges_dropped(codeinst::CodeInstance) = codeinst.flags & CI_FLAGS_EDGES_DROPPED == CI_FLAGS_EDGES_DROPPED
 const WORLD_AGE_REVALIDATION_SENTINEL::UInt = 1
 const _jl_debug_method_invalidation = RefValue{Union{Nothing,Vector{Any}}}(nothing)
 debug_method_invalidation(onoff::Bool) =
@@ -85,7 +88,7 @@ end
 function VerifyMethodInitialState(codeinst::CodeInstance)
     mi = get_ci_mi(codeinst)
     def = mi.def::Method
-    VerifyMethodInitialState(codeinst, mi, def, codeinst.edges)
+    VerifyMethodInitialState(codeinst, mi, def, edges_dropped(codeinst) ? Core.svec() : codeinst.edges)
 end
 
 function VerifyMethodWorkState(dummy_cause::CodeInstance)
@@ -362,7 +365,7 @@ function verify_method(codeinst::CodeInstance, validation_world::UInt, workspace
                         end
                     end
                     @atomic :monotonic child.max_world = result.result_maxworld
-                    if result.result_maxworld == validation_world && validation_world == get_world_counter() && isdefined(child, :edges)
+                    if result.result_maxworld == validation_world && validation_world == get_world_counter() && isdefined(child, :edges) && !edges_dropped(child)
                         store_backedges(child, child.edges)
                     end
                     @assert workspace.visiting[child] == length(workspace.stack) + 1 "internal error maintaining workspace"
