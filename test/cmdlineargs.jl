@@ -1476,6 +1476,10 @@ end
     @test test_read_success(`$exename --timeout-for-safepoint-straggler=$timeout -E "Base.JLOptions().timeout_for_safepoint_straggler_s"`, Int) == timeout
 end
 
+@testset "--drop-edges" begin
+    @test parse(Int, read(`$(Base.julia_cmd()) --startup-file=no --drop-edges -E "Base.JLOptions().drop_edges"`, String)) == 1
+end
+
 @testset "--strip-metadata" begin
     mktempdir() do dir
         @test success(pipeline(`$(Base.julia_cmd()) --strip-metadata -t1,0 --output-o $(dir)/sys.o.a -e 0`, stderr=stderr, stdout=stdout))

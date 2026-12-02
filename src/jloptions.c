@@ -176,6 +176,7 @@ JL_DLLEXPORT void jl_init_options(void)
                         0, // gc_sweep_always_full
                         0, // compress_sysimage
                         0, // alert_on_critical_error
+                        0, // drop_edges
                         NULL, // safe_crash_log_file
     };
     jl_options_initialized = 1;
@@ -329,6 +330,9 @@ static const char opts_hidden[]  =
     "                                               system image\n"
     " --strip-ir                                    Remove IR (intermediate representation) of compiled\n"
     "                                               functions\n"
+    " --drop-edges                                  Do not store the edges of compiled code in the\n"
+    "                                               image. Loading skips their validation; later\n"
+    "                                               method definitions do not invalidate that code\n"
     " --compress-sysimage={yes|no*}                 Compress the sys/pkgimage heap at the expense of\n"
     "                                               slightly increased load time.\n"
     "\n"
@@ -429,6 +433,7 @@ JL_DLLEXPORT void jl_parse_opts(int *argcp, char ***argvp)
            opt_rr_detach,
            opt_strip_metadata,
            opt_strip_ir,
+           opt_drop_edges,
            opt_heap_size_hint,
            opt_hard_heap_limit,
            opt_heap_target_increment,
@@ -506,6 +511,7 @@ JL_DLLEXPORT void jl_parse_opts(int *argcp, char ***argvp)
         { "rr-detach",       no_argument,       0, opt_rr_detach },
         { "strip-metadata",  no_argument,       0, opt_strip_metadata },
         { "strip-ir",        no_argument,       0, opt_strip_ir },
+        { "drop-edges",      no_argument,       0, opt_drop_edges },
         { "permalloc-pkgimg",required_argument, 0, opt_permalloc_pkgimg },
         { "heap-size-hint",  required_argument, 0, opt_heap_size_hint },
         { "hard-heap-limit", required_argument, 0, opt_hard_heap_limit },
@@ -1028,6 +1034,9 @@ restart_switch:
             break;
         case opt_strip_ir:
             jl_options.strip_ir = 1;
+            break;
+        case opt_drop_edges:
+            jl_options.drop_edges = 1;
             break;
         case opt_heap_size_hint:
             if (optarg != NULL)

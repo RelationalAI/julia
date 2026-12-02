@@ -75,6 +75,7 @@ typedef struct {
     int8_t gc_sweep_always_full;
     int8_t compress_sysimage;
     int8_t alert_on_critical_error;
+    int8_t drop_edges;
     const char *safe_crash_log_file;
 } jl_options_t;
 
