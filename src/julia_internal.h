@@ -364,6 +364,7 @@ JL_DLLEXPORT void jl_typeinf_timing_end(uint64_t start, int is_recompile) JL_NOT
 extern JL_DLLEXPORT _Atomic(uint8_t) jl_measure_compile_time_enabled;
 extern JL_DLLEXPORT _Atomic(uint64_t) jl_cumulative_compile_time;
 extern JL_DLLEXPORT _Atomic(uint64_t) jl_cumulative_recompile_time;
+extern JL_DLLEXPORT _Atomic(uint64_t) jl_fptr_compile_time;
 
 // Global *atomic* integer controlling *process-wide* task timing.
 extern JL_DLLEXPORT _Atomic(uint8_t) jl_task_metrics_enabled;
