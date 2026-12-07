@@ -1762,7 +1762,7 @@ JL_DLLEXPORT void jl_fprint_task_backtraces(ios_t *s, int show_done) JL_NOTSAFEP
     for (size_t i = 0; i < nthreads; i++) {
         jl_ptls_t ptls2 = allstates[i];
         if (gc_is_collector_thread(i)) {
-            jl_safe_fprintf(s, "==== Skipping backtrace for parallel/concurrent GC thread %zu\n", i + 1);
+            jl_safe_fprintf(s, "thread (%d) ==== Skipping backtrace for parallel/concurrent GC thread %zu\n", ctid, i + 1);
             continue;
         }
         if (ptls2 == NULL) {
