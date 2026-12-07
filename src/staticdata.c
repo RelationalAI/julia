@@ -2538,14 +2538,21 @@ static void jl_prune_idset(_Atomic(jl_svec_t*) *pkeys, _Atomic(jl_genericmemory_
     assert(serialization_queue.items[(char*)idx - 1 - (char*)HT_NOTFOUND] == keys);
     ptrhash_put(&serialization_order, keys2, idx);
     serialization_queue.items[(char*)idx - 1 - (char*)HT_NOTFOUND] = keys2;
+    jl_atomic_store_relaxed(pkeys, keys2);
+    jl_gc_wb(parent, keys2);
 
     idx = ptrhash_get(&serialization_order, keyset);
-    assert(idx != HT_NOTFOUND && idx != (void*)(uintptr_t)-1);
+    if (idx == HT_NOTFOUND) {
+        // the shared empty keyset, which belongs to an earlier image and is not serialized
+        // here; every kept key is indexed, so there are none
+        assert(keyset == (jl_genericmemory_t*)jl_an_empty_memory_any);
+        assert(keys_list.len == 0);
+        return;
+    }
+    assert(idx != (void*)(uintptr_t)-1);
     assert(serialization_queue.items[(char*)idx - 1 - (char*)HT_NOTFOUND] == keyset);
     ptrhash_put(&serialization_order, jl_atomic_load_relaxed(&keyset2), idx);
     serialization_queue.items[(char*)idx - 1 - (char*)HT_NOTFOUND] = jl_atomic_load_relaxed(&keyset2);
-    jl_atomic_store_relaxed(pkeys, keys2);
-    jl_gc_wb(parent, keys2);
     jl_atomic_store_relaxed(pkeyset, jl_atomic_load_relaxed(&keyset2));
     jl_gc_wb(parent, jl_atomic_load_relaxed(&keyset2));
 }
@@ -3277,6 +3284,7 @@ static void jl_save_system_image_to_stream(ios_t *f, jl_array_t *mod_array,
         write_padding(f, LLT_ALIGN(ios_pos(f), 8) - ios_pos(f));
         s.s = f;
         if (worklist == NULL) {
+            write_uint32(f, JL_SYSIMG_STREAM_TAG);
             size_t i;
             for (i = 0; tags[i] != NULL; i++) {
                 jl_value_t *tag = *tags[i];
@@ -3899,6 +3907,10 @@ static void jl_restore_system_image_from_stream_(ios_t *f, jl_image_t *image,
     s.s = f;
     uintptr_t offset_restored = 0, offset_init_order = 0, offset_extext_methods = 0, offset_new_ext_cis = 0, offset_method_roots_list = 0;
     if (!s.incremental) {
+        if (read_uint32(f) != JL_SYSIMG_STREAM_TAG) {
+            jl_safe_printf("ERROR: System image file is not compatible with this version of Julia\n");
+            jl_exit(1);
+        }
         size_t i;
         for (i = 0; tags[i] != NULL; i++) {
             jl_value_t **tag = tags[i];

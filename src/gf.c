@@ -134,13 +134,23 @@ static int8_t jl_cachearg_offset(void)
 /// ----- Insertion logic for special entries ----- ///
 
 
+// The key of a specialization signature in `speckeyset`: the cached hash of the signature if it
+// has one, otherwise the hash that the type cache computes for a type without a cached hash
+// (it contains a Union or a type variable). Never 0, so every signature is indexed. Equal
+// signatures written differently can get different keys, and then different MethodInstances,
+// as in stock Julia for signatures without a cached hash.
+uint_t jl_spec_index_hash(jl_value_t *sig) JL_NOTSAFEPOINT
+{
+    uint_t h = ((jl_datatype_t*)jl_unwrap_unionall(sig))->hash;
+    if (!h)
+        h = jl_type_hash_nofail(sig);
+    return h ? h : 1;
+}
+
 uint_t speccache_hash(size_t idx, jl_value_t *data)
 {
     jl_method_instance_t *ml = (jl_method_instance_t*)jl_svecref(data, idx); // This must always happen inside the lock
-    jl_value_t *sig = ml->specTypes;
-    if (jl_is_unionall(sig))
-        sig = jl_unwrap_unionall(sig);
-    return ((jl_datatype_t*)sig)->hash;
+    return jl_spec_index_hash(ml->specTypes);
 }
 
 static int speccache_eq(size_t idx, const void *ty, jl_value_t *data, uint_t hv)
@@ -153,32 +163,35 @@ static int speccache_eq(size_t idx, const void *ty, jl_value_t *data, uint_t hv)
     jl_value_t *sig = ml->specTypes;
     if (ty == sig)
         return 1;
-    uint_t h2 = ((jl_datatype_t*)(jl_is_unionall(sig) ? jl_unwrap_unionall(sig) : sig))->hash;
-    if (h2 != hv)
+    if (jl_spec_index_hash(sig) != hv)
         return 0;
     return jl_types_equal(sig, (jl_value_t*)ty);
 }
 
 // get or create the MethodInstance for a specialization
+//
+// Every entry of `specializations` is indexed in `speckeyset`, and entries are stored from the
+// front and never move, so the index stays valid for every version of the array. The index is
+// only appended to, after the entry is stored.
 static jl_method_instance_t *jl_specializations_get_linfo_(jl_method_t *m JL_PROPAGATES_ROOT, jl_value_t *type, jl_svec_t *sparams, jl_method_instance_t *mi_insert)
 {
     if (m->source == NULL && m->generator == NULL && jl_atomic_load_relaxed(&m->unspecialized) != NULL && m != jl_opaque_closure_method && !m->is_for_opaque_closure)
         return jl_atomic_load_relaxed(&m->unspecialized); // handle builtin methods
     jl_value_t *ut = jl_is_unionall(type) ? jl_unwrap_unionall(type) : type;
     JL_TYPECHK(specializations, datatype, ut);
-    uint_t hv = ((jl_datatype_t*)ut)->hash;
+    uint_t hv = jl_spec_index_hash(type);
     jl_genericmemory_t *speckeyset = NULL;
     jl_value_t *specializations = NULL;
-    size_t i = -1, cl = 0, lastcl;
     for (int locked = 0; locked < 2; locked++) {
         if (locked) {
             if (!sparams) // can't insert without knowing this
                 return NULL;
             JL_LOCK(&m->writelock);
         }
-        lastcl = cl;
+        // load the array before the index: an entry in a singleton or in any array
+        // version is then in the index loaded after it
+        specializations = jl_atomic_load_acquire(&m->specializations);
         speckeyset = jl_atomic_load_acquire(&m->speckeyset);
-        specializations = jl_atomic_load_relaxed(&m->specializations);
         if (specializations == (jl_value_t*)jl_emptysvec)
             continue;
         if (!jl_is_svec(specializations)) {
@@ -190,33 +203,14 @@ static jl_method_instance_t *jl_specializations_get_linfo_(jl_method_t *m JL_PRO
             }
             continue;
         }
-        cl = jl_svec_len(specializations);
-        if (hv) {
-            ssize_t idx = jl_smallintset_lookup(speckeyset, speccache_eq, type, specializations, hv, 0);
-            if (idx != -1) {
-                jl_method_instance_t *mi = (jl_method_instance_t*)jl_svecref(specializations, idx);
-                if (locked)
-                    JL_UNLOCK(&m->writelock);
-                return mi;
-            }
-        }
-        else {
-            _Atomic(jl_method_instance_t*) *data = (_Atomic(jl_method_instance_t*)*)jl_svec_data(specializations);
-            JL_GC_PUSH1(&specializations); // clang-sa doesn't realize this loop uses specializations
-            // the last lastcl-i-1 elements are already checked when locked, so start search with the new elements only
-            for (i += cl - lastcl; i > 0; i--) {
-                jl_method_instance_t *mi = jl_atomic_load_relaxed(&data[i]);
-                if ((jl_value_t*)mi == jl_nothing)
-                    break;
-                if (jl_types_equal(mi->specTypes, type)) {
-                    if (locked)
-                        JL_UNLOCK(&m->writelock);
-                    JL_GC_POP();
-                    return mi;
-                }
-            }
-            // i points to the first unchecked element, or the place to insert
-            JL_GC_POP();
+        JL_GC_PUSH1(&specializations); // comparing types can reach a safepoint
+        ssize_t idx = jl_smallintset_lookup(speckeyset, speccache_eq, type, specializations, hv, 0);
+        jl_method_instance_t *found = idx != -1 ? (jl_method_instance_t*)jl_svecref(specializations, idx) : NULL;
+        JL_GC_POP();
+        if (found) {
+            if (locked)
+                JL_UNLOCK(&m->writelock);
+            return found;
         }
     }
     jl_method_instance_t *mi = mi_insert ? mi_insert : jl_get_specialized(m, type, sparams);
@@ -225,52 +219,40 @@ static jl_method_instance_t *jl_specializations_get_linfo_(jl_method_t *m JL_PRO
         jl_gc_wb(m, mi);
     }
     else {
-        JL_GC_PUSH1(&mi);
+        JL_GC_PUSH2(&mi, &specializations);
+        size_t cl;
         if (!jl_is_svec(specializations)) {
             jl_method_instance_t *mi = (jl_method_instance_t*)specializations;
-            jl_value_t *type = mi->specTypes;
-            jl_value_t *ut = jl_is_unionall(type) ? jl_unwrap_unionall(type) : type;
-            uint_t hv = ((jl_datatype_t*)ut)->hash;
             cl = 7;
-            i = cl - 1;
             specializations = (jl_value_t*)jl_svec_fill(cl, jl_nothing);
-            jl_svecset(specializations, hv ? 0 : i--, mi);
+            jl_svecset(specializations, 0, mi);
+            // index the entry before publishing the array, since it already exists
+            jl_smallintset_insert(&m->speckeyset, (jl_value_t*)m, speccache_hash, 0, specializations);
             jl_atomic_store_release(&m->specializations, specializations);
             jl_gc_wb(m, specializations);
-            if (hv)
-                jl_smallintset_insert(&m->speckeyset, (jl_value_t*)m, speccache_hash, 0, specializations);
         }
-        if (hv) {
-            _Atomic(jl_method_instance_t*) *data = (_Atomic(jl_method_instance_t*)*)jl_svec_data(specializations);
-            for (i = 0; i < cl; i++) {
-                jl_method_instance_t *mi = jl_atomic_load_relaxed(&data[i]);
-                if ((jl_value_t*)mi == jl_nothing)
-                    break;
-                assert(!jl_types_equal(mi->specTypes, type));
-            }
-            // i points at the place to insert
-        }
-        if (hv ? (i + 1 >= cl || jl_svecref(specializations, i + 1) != jl_nothing) : (i <= 1 || jl_svecref(specializations, i - 2) != jl_nothing)) {
+        cl = jl_svec_len(specializations);
+        _Atomic(jl_method_instance_t*) *data = (_Atomic(jl_method_instance_t*)*)jl_svec_data(specializations);
+        size_t i = 0;
+        while (i < cl && (jl_value_t*)jl_atomic_load_relaxed(&data[i]) != jl_nothing)
+            i++;
+        // keep a free slot after the new entry (an array compacted for an image has none)
+        if (i + 1 >= cl) {
             size_t ncl = cl < 7 ? 7 : (cl*3)>>1;
             jl_svec_t *nc = jl_alloc_svec_uninit(ncl);
-            if (i > 0)
-                memcpy((char*)jl_svec_data(nc), jl_svec_data(specializations), sizeof(void*) * i);
-            for (int j = 0; j < ncl - cl; j++)
-                jl_svecset(nc, j+i, jl_nothing);
-            if (i < cl)
-                memcpy((char*)jl_svec_data(nc) + sizeof(void*) * (i + ncl - cl),
-                       (char*)jl_svec_data(specializations) + sizeof(void*) * i,
-                       sizeof(void*) * (cl - i));
+            memcpy((char*)jl_svec_data(nc), jl_svec_data(specializations), sizeof(void*) * i);
+            for (size_t j = i; j < ncl; j++)
+                jl_svecset(nc, j, jl_nothing);
             specializations = (jl_value_t*)nc;
             jl_atomic_store_release(&m->specializations, specializations);
             jl_gc_wb(m, specializations);
-            if (!hv)
-                i += ncl - cl;
         }
         assert(jl_svecref(specializations, i) == jl_nothing);
-        jl_svecset(specializations, i, mi);
-        if (hv)
-            jl_smallintset_insert(&m->speckeyset, (jl_value_t*)m, speccache_hash, i, specializations);
+        // release: lock-free readers find the entry through the index, but the store of the
+        // MethodInstance must still order its initialization before it
+        jl_atomic_store_release(&((_Atomic(jl_value_t*)*)jl_svec_data(specializations))[i], (jl_value_t*)mi);
+        jl_gc_wb(specializations, mi);
+        jl_smallintset_insert(&m->speckeyset, (jl_value_t*)m, speccache_hash, i, specializations);
         JL_GC_POP();
     }
     JL_UNLOCK(&m->writelock); // may gc
@@ -2685,13 +2667,13 @@ static void jl_method_table_invalidate(jl_method_t *replaced, size_t max_world, 
     assert(jl_atomic_load_relaxed(&jl_world_counter) == max_world);
     // Invalidate the backedges
     int invalidated = 0;
-    jl_value_t *specializations = jl_atomic_load_relaxed(&replaced->specializations);
+    jl_value_t *specializations = jl_atomic_load_acquire(&replaced->specializations);
     JL_GC_PUSH1(&specializations);
     if (!jl_is_svec(specializations))
         specializations = (jl_value_t*)jl_svec1(specializations);
     size_t i, l = jl_svec_len(specializations);
     for (i = 0; i < l; i++) {
-        jl_method_instance_t *mi = (jl_method_instance_t*)jl_svecref(specializations, i);
+        jl_method_instance_t *mi = jl_atomic_load_acquire((_Atomic(jl_method_instance_t*)*)jl_svec_data(specializations) + i);
         if ((jl_value_t*)mi != jl_nothing) {
             invalidated = 1;
             invalidate_backedges(mi, max_world, "jl_method_table_disable");
@@ -3063,7 +3045,7 @@ void jl_method_table_activate(jl_typemap_entry_t *newentry)
                     jl_gc_wb(m2, m2_interferences);
                 }
             }
-            loctag = jl_atomic_load_relaxed(&m->specializations); // use loctag for a gcroot
+            loctag = jl_atomic_load_acquire(&m->specializations); // use loctag for a gcroot
             _Atomic(jl_method_instance_t*) *data;
             size_t l;
             if (jl_is_svec(loctag)) {
@@ -3075,7 +3057,7 @@ void jl_method_table_activate(jl_typemap_entry_t *newentry)
                 l = 1;
             }
             for (size_t i = 0; i < l; i++) {
-                jl_method_instance_t *mi = jl_atomic_load_relaxed(&data[i]);
+                jl_method_instance_t *mi = jl_atomic_load_acquire(&data[i]);
                 if ((jl_value_t*)mi == jl_nothing)
                     continue;
                 jl_array_ptr_1d_push(oldmi, (jl_value_t*)mi);
@@ -3118,7 +3100,7 @@ void jl_method_table_activate(jl_typemap_entry_t *newentry)
                     continue;
 
                 // Now examine if this caused any invalidations.
-                loctag = jl_atomic_load_relaxed(&m->specializations); // use loctag for a gcroot
+                loctag = jl_atomic_load_acquire(&m->specializations); // use loctag for a gcroot
                 _Atomic(jl_method_instance_t*) *data;
                 size_t l;
                 if (jl_is_svec(loctag)) {
@@ -3130,7 +3112,7 @@ void jl_method_table_activate(jl_typemap_entry_t *newentry)
                     l = 1;
                 }
                 for (size_t i = 0; i < l; i++) {
-                    jl_method_instance_t *mi = jl_atomic_load_relaxed(&data[i]);
+                    jl_method_instance_t *mi = jl_atomic_load_acquire(&data[i]);
                     if ((jl_value_t*)mi == jl_nothing)
                         continue;
                     if (jl_type_intersection2(type, mi->specTypes, &isect, &isect2)) {
