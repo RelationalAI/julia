@@ -993,7 +993,7 @@ static void do_profile(void)
         int tid = randperm[idx];
         // skip heartbeat thread
         if (tid == heartbeat_tid) {
-            return;
+            continue;
         }
         // do backtrace for profiler
         if (!profile_running)
