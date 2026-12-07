@@ -1651,46 +1651,38 @@ void jl_dump_native_impl(void *native_code,
     });
 
 #if defined(_OS_LINUX_)
-    // This flag tracks if the lock was actually acquired to avoid freeing the semaphore
-    // if it was never opened.
-    bool lock_acquired = false;
-
-    auto cleanup = [&](sem_t* s) {
-        if (s != SEM_FAILED) {
-            if (lock_acquired) {
-                // Only post if the lock was successfully acquired.
-                sem_post(s);
+    // Limit how many processes emit native code at the same time. This part needs the
+    // most memory. The process that spawns the compilation processes creates the named
+    // semaphore and sets its count; here it is only opened, never created. Without the
+    // semaphore (ENOENT) nothing is limited, which is the normal path when not using
+    // compcache. The name is fixed to avoid thread-unsafe getenv() calls (RAI-47876).
+    // The semaphore is held until this function returns.
+    struct ParPrecompSem {
+        sem_t *sem = SEM_FAILED;
+        bool held = false;
+        ~ParPrecompSem() {
+            if (sem != SEM_FAILED) {
+                if (held)
+                    sem_post(sem);
+                sem_close(sem);
             }
-            sem_close(s);
         }
-    };
-
-    sem_t *par_precomp_sem = SEM_FAILED;
-    // Hard-coded semaphore name to avoid thread-unsafe getenv() calls (RAI-47876)
+    } par_precomp_sem;
     const char *sem_name = "/jl_aot_par_precomp_semaphore";
-    // Try to open the semaphore without O_CREAT. If it doesn't exist, sem_open will fail
-    // and we'll skip semaphore-based coordination (normal path when not using compcache).
-    // The count for the semaphore will be initialized by the parent process that spawns compilation sub-processes.
-    // This is to ensure that only already created semaphores are used and that we don't end up in a situation
-    // where every spawned compilation subprocess creates its own semaphore. Cleanup is handled by the parent process.
-    par_precomp_sem = sem_open(sem_name, 0);
-    if (par_precomp_sem != SEM_FAILED) {
-        // Semaphore exists, use it for coordination
-        std::unique_ptr<sem_t, decltype(cleanup)> sem_guard(par_precomp_sem, cleanup);
+    par_precomp_sem.sem = sem_open(sem_name, 0);
+    if (par_precomp_sem.sem != SEM_FAILED) {
         // Wait for the semaphore, retrying if interrupted by a signal (EINTR).
         int ret;
         do {
-            ret = sem_wait(par_precomp_sem);
+            ret = sem_wait(par_precomp_sem.sem);
         } while (ret == -1 && errno == EINTR);
 
         if (ret == 0) {
-            lock_acquired = true;
+            par_precomp_sem.held = true;
         } else {
             jl_errorf("Failed to wait on semaphore '%s': %s", sem_name, strerror(errno));
         }
     } else if (errno != ENOENT) {
-        // ENOENT means the semaphore doesn't exist, which is the normal path when not using
-        // compcache. Any other error is unexpected and worth surfacing.
         jl_safe_printf("WARNING: sem_open(\"%s\") failed: %s\n", sem_name, strerror(errno));
     }
 #endif
