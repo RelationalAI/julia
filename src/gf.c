@@ -3733,6 +3733,8 @@ jl_code_instance_t *jl_compile_method_internal(jl_method_instance_t *mi, size_t 
         JL_GC_PUSH1(&codeinst);
         int did_compile = jl_compile_codeinst(codeinst);
         double compile_time = jl_hrtime() - compilation_start;
+        if (did_compile && inference_start && jl_atomic_load_relaxed(&jl_measure_compile_time_enabled))
+            jl_atomic_fetch_add_relaxed(&jl_fptr_compile_time, (uint64_t)compile_time);
 
         if (jl_atomic_load_relaxed(&codeinst->invoke) == NULL) {
             // Something went wrong. Bail to the fallback path.
