@@ -42,6 +42,11 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Support/FormatAdapters.h>
 
+#if defined(_OS_LINUX_)
+#include <semaphore.h>
+#include <fcntl.h>
+#endif
+
 using namespace llvm;
 
 #include <zstd.h>
@@ -2316,6 +2321,40 @@ void jl_dump_native_impl(void *native_code,
 
         has_veccall = !!dataM.getModuleFlag("julia.mv.veccall");
     });
+
+#if defined(_OS_LINUX_)
+    // RAI: limit how many processes emit native code at the same time. This part needs the
+    // most memory. The process that spawns the compilation processes creates the named
+    // semaphore and sets its count; here it is only opened, never created. Without the
+    // semaphore (ENOENT) nothing is limited. The name is fixed, because getenv is not
+    // thread-safe (RAI-47876). The semaphore is held until this function returns.
+    struct ParPrecompSem {
+        sem_t *sem = SEM_FAILED;
+        bool held = false;
+        ~ParPrecompSem() JL_NOTSAFEPOINT {
+            if (sem != SEM_FAILED) {
+                if (held)
+                    sem_post(sem);
+                sem_close(sem);
+            }
+        }
+    } par_precomp_sem;
+    const char *par_precomp_sem_name = "/jl_aot_par_precomp_semaphore";
+    par_precomp_sem.sem = sem_open(par_precomp_sem_name, 0);
+    if (par_precomp_sem.sem != SEM_FAILED) {
+        int ret;
+        do {
+            ret = sem_wait(par_precomp_sem.sem);
+        } while (ret == -1 && errno == EINTR);
+        if (ret == 0)
+            par_precomp_sem.held = true;
+        else
+            jl_safe_printf("WARNING: sem_wait(\"%s\") failed: %s\n", par_precomp_sem_name, strerror(errno));
+    }
+    else if (errno != ENOENT) {
+        jl_safe_printf("WARNING: sem_open(\"%s\") failed: %s\n", par_precomp_sem_name, strerror(errno));
+    }
+#endif
 
     {
         // Don't use withModuleDo here since we delete the TSM midway through
