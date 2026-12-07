@@ -126,6 +126,14 @@ void jl_safepoint_init(void)
     jl_safepoint_pages = addr;
 }
 
+uv_thread_t safepoint_waiter;
+
+int jl_inside_waiting_for_the_world(void) JL_NOTSAFEPOINT
+{
+    uv_thread_t self = uv_thread_self();
+    return uv_thread_equal(&safepoint_waiter, &self);
+}
+
 void jl_gc_wait_for_the_world(jl_ptls_t* gc_all_tls_states, int gc_n_threads)
 {
     JL_TIMING(GC, GC_Stop);
@@ -134,6 +142,7 @@ void jl_gc_wait_for_the_world(jl_ptls_t* gc_all_tls_states, int gc_n_threads)
     TracyCZoneColor(ctx, 0x696969);
 #endif
     assert(gc_n_threads);
+    safepoint_waiter = uv_thread_self();
     if (gc_n_threads > 1)
         jl_wake_libuv();
     for (int i = 0; i < gc_n_threads; i++) {
@@ -172,13 +181,14 @@ void jl_gc_wait_for_the_world(jl_ptls_t* gc_all_tls_states, int gc_n_threads)
                         size_t bt_size = jl_try_record_thread_backtrace(ptls2, ptls->bt_data, JL_MAX_BT_SIZE);
                         // Print the backtrace of the straggler
                         for (size_t i = 0; i < bt_size; i += jl_bt_entry_size(ptls->bt_data + i)) {
-                            jl_fprint_bt_entry_codeloc(ios_safe_stderr, ptls->bt_data + i);
+                            jl_fprint_bt_entry_codeloc(ios_safe_stderr, -1, ptls->bt_data + i);
                         }
                     }
                 }
             }
         }
     }
+    memset(&safepoint_waiter, 0, sizeof(safepoint_waiter));
 }
 
 int jl_safepoint_start_gc(jl_task_t *ct)
