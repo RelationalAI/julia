@@ -869,6 +869,11 @@ JL_DLLEXPORT uint64_t jl_cumulative_recompile_time_ns(void)
     return jl_atomic_load_relaxed(&jl_cumulative_recompile_time);
 }
 
+JL_DLLEXPORT uint64_t jl_fptr_compile_time_ns(void)
+{
+    return jl_atomic_load_relaxed(&jl_fptr_compile_time);
+}
+
 /**
  * @brief Enable per-task timing.
  */
@@ -1151,6 +1156,7 @@ JL_DLLEXPORT int jl_repl_entrypoint(int argc, char *argv[])
     }
     int ret = true_main(argc, (char**)new_argv);
     jl_atexit_hook(ret);
+    jl_exit_after_atexit_hook(ret);
     return ret;
 }
 
